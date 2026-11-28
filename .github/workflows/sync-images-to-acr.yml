@@ -39,6 +39,10 @@ env:
 jobs:
   sync:
     runs-on: ubuntu-latest
+    env:
+      # 这两个只在启用上面那段注释时才需要
+      DH_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+      DH_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
     steps:
       # 直接调 docker login：成功会打印 Login Succeeded，失败会打印具体原因
       - name: 登录 ACR
@@ -61,13 +65,18 @@ jobs:
           print("已认证的 registry：", list(d.get("auths", {}).keys()))
           PY
 
-      - name: 可选：登录 Docker Hub（躲开匿名限流）
-        if: ${{ secrets.DOCKERHUB_USERNAME != '' }}
-        uses: docker/login-action@v3
-        with:
-          registry: docker.io
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      # 可选：如果你以后遇到 Docker Hub 限流（日志里 toomanyrequests），
+      # 加两个 Secret：DOCKERHUB_USERNAME / DOCKERHUB_TOKEN，
+      # 再把下面这段取消注释即可。
+      # 注意：GitHub 的 if: 条件里不能用 secrets.* 上下文，
+      #       必须在 job 级 env 里接一层，然后用 env.* 判断。
+      # - name: 可选：登录 Docker Hub
+      #   if: ${{ env.DH_USER != '' }}
+      #   uses: docker/login-action@v3
+      #   with:
+      #     registry: docker.io
+      #     username: ${{ env.DH_USER }}
+      #     password: ${{ env.DH_TOKEN }}
 
       - name: 逐个拉取并推送
         shell: bash
