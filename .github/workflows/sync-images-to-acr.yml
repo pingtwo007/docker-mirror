@@ -1,0 +1,105 @@
+name: sync-images-to-acr
+
+# 作用：在 GitHub 的境外 runner 上把 Docker Hub 镜像拉下来，推到你的阿里云 ACR。
+# 之后你在校园网里从 ACR 拉，全是国内流量，快且不经过境外。
+#
+# 用法：
+#   1. 把这个文件放到仓库的 .github/workflows/sync-images-to-acr.yml
+#   2. 仓库 Settings → Secrets and variables → Actions 里加两个 secret：
+#        ACR_USERNAME = ping666f
+#        ACR_PASSWORD = 你在 ACR 控制台「访问凭证」里设置的 Registry 密码
+#   3. Actions 页面 → 选这个 workflow → Run workflow → 填镜像列表（逗号分隔）
+
+on:
+  workflow_dispatch:
+    inputs:
+      images:
+        description: '要同步的镜像，逗号分隔（例：nginx:alpine,redis:7-alpine,python:3.12-slim）'
+        required: false
+        default: ''
+      namespace:
+        description: 'ACR 命名空间'
+        required: false
+        default: 'ping666f'
+  schedule:
+    # 每周一 03:00 UTC = 北京时间 11:00，自动把下面 DEFAULT_IMAGES 同步一遍
+    - cron: '0 3 * * 1'
+
+env:
+  ACR_REGISTRY: crpi-mym03dw3a7sv9sw1.cn-qingdao.personal.cr.aliyuncs.com
+  DEFAULT_IMAGES: 'alpine:latest,ubuntu:24.04,debian:bookworm-slim'
+  DEFAULT_NAMESPACE: 'ping666f'
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 登录 ACR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.ACR_REGISTRY }}
+          username: ${{ secrets.ACR_USERNAME }}
+          password: ${{ secrets.ACR_PASSWORD }}
+
+      - name: 逐个拉取并推送
+        shell: bash
+        env:
+          IN_IMAGES: ${{ inputs.images }}
+          IN_NS: ${{ inputs.namespace }}
+        run: |
+          set -euo pipefail
+          IMAGES="${IN_IMAGES:-$DEFAULT_IMAGES}"
+          NS="${IN_NS:-$DEFAULT_NAMESPACE}"
+          echo "目标仓库：$ACR_REGISTRY/$NS"
+          echo "镜像列表：$IMAGES"
+
+          # 逗号分隔 → 数组
+          IFS=',' read -ra ARR <<< "$IMAGES"
+          ok=0; fail=0
+          for raw in "${ARR[@]}"; do
+            img="$(echo "$raw" | tr -d '[:space:]')"
+            [ -z "$img" ] && continue
+
+            # 拆 name / tag
+            if [[ "$img" == *:* ]]; then
+              name="${img%%:*}"; tag="${img##*:}"
+            else
+              name="$img"; tag="latest"
+            fi
+            # 官方镜像补 library/ 前缀
+            if [[ "$name" != */* ]]; then name="library/$name"; fi
+
+            # 允许用户直接写 ghcr.io/xxx 之类：统一转成完整引用
+            if [[ "$name" == *"."*"/"* ]]; then
+              src="$name:$tag"
+            else
+              src="docker.io/$name:$tag"
+            fi
+            dst="$ACR_REGISTRY/$NS/$name:$tag"
+
+            echo "::group::$src"
+            if docker pull "$src" && docker tag "$src" "$dst" && docker push "$dst"; then
+              echo "✅ 已同步 → $dst"; ok=$((ok+1))
+              # 打印摘要信息，方便你复制
+              echo "拉取命令：docker pull $dst"
+            else
+              echo "::warning::$src 同步失败（可能是镜像名写错或上游临时故障）"; fail=$((fail+1))
+            fi
+            echo "::endgroup::"
+          done
+
+          echo "=== 完成：成功 $ok，失败 $fail ==="
+          if [ "$fail" -gt 0 ]; then exit 1; fi
+
+      - name: 汇总到任务摘要
+        if: always()
+        run: |
+          {
+            echo "## 镜像同步结果"
+            echo ""
+            echo "目标：\`$ACR_REGISTRY/${IN_NS:-$DEFAULT_NAMESPACE}\`"
+            echo ""
+            echo "在校园网里用：\`docker pull $ACR_REGISTRY/${IN_NS:-$DEFAULT_NAMESPACE}/library/<镜像名>:<tag>\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+        env:
+          IN_NS: ${{ inputs.namespace }}
